@@ -27,6 +27,7 @@ code{background:#0001;padding:1px 4px;border-radius:4px;word-break:break-all}
  <video id="video" playsinline muted></video>
  <div id="status">Trykk «Skann kort»</div>
  <button id="scan">📷 Skann kort</button>
+ <button id="retry" class="hidden">🔁 Åpne Spotify og prøv igjen</button>
  <button id="reveal" class="sec hidden">Vis hva som spilles</button>
  <div id="info" class="card hidden"></div>
  <button id="pause" class="sec">⏸ Pause / fortsett</button>
@@ -10196,26 +10197,40 @@ async function findTrack(nr){
 }
 
 // ---------- avspilling ----------
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function pickDevice(){
+  for(let i=0;i<4;i++){
+    const d=(await api('/me/player/devices')).devices||[];
+    if(d.length){ const act=d.find(x=>x.is_active)||d.find(x=>x.type==='Smartphone')||d[0];
+      if(!deviceId||!d.some(x=>x.id===deviceId)){deviceId=act.id;LS.setItem('device',deviceId)} return true }
+    await sleep(1200);
+  }
+  return false;
+}
 async function playUri(uri){
-  const q=deviceId?'?device_id='+deviceId:'';
-  try{ await api('/me/player/play'+q,{method:'PUT',body:JSON.stringify({uris:[uri]})}); }
+  if(!(await pickDevice())){ const e=new Error('NODEVICE'); e.nodevice=true; throw e; }
+  try{ await api('/me/player/play?device_id='+deviceId,{method:'PUT',body:JSON.stringify({uris:[uri]})}); }
   catch(e){
-    if(e.status===404||e.status===403){ // ingen aktiv enhet: prøv første tilgjengelige
-      const d=(await api('/me/player/devices')).devices||[];
-      if(!d.length) throw new Error('Ingen Spotify-enhet er aktiv. Åpne Spotify-appen og spill noe et sekund, prøv igjen.');
-      deviceId=d[0].id; LS.setItem('device',deviceId);
-      await api('/me/player/play?device_id='+deviceId,{method:'PUT',body:JSON.stringify({uris:[uri]})});
-    } else throw e;
+    if(e.status===404){ deviceId=null; LS.removeItem('device'); if(!(await pickDevice())){const n=new Error('NODEVICE');n.nodevice=true;throw n}
+      await api('/me/player/play?device_id='+deviceId,{method:'PUT',body:JSON.stringify({uris:[uri]})}); }
+    else throw e;
   }
 }
+let pending=null;
+async function playPending(){
+  if(!pending) return; const p=pending; say('Prøver igjen…');
+  try{ await playUri(p.t.uri); pending=null; $('retry').classList.add('hidden'); say('▶️ Spiller…'); $('reveal').classList.remove('hidden'); }
+  catch(e){ if(e.nodevice) noDevice(); else say('⚠️ '+e.message) }
+}
+function noDevice(){ say('Spotify svarer ikke. Åpne Spotify, spill en sang i 2–3 sekunder, og gå tilbake hit.'); $('retry').classList.remove('hidden'); }
 async function onCode(text){
   const m=/^HC(\d{1,3})$/.exec(text.trim()); if(!m) return false;
   const nr=+m[1]; if(!SONGS[nr]){say('Ukjent kort '+nr);return true}
   stopScan(); say('Henter sang…'); $('info').classList.add('hidden'); $('reveal').classList.add('hidden');
   try{
     const t=await findTrack(nr); last={nr,t};
-    await playUri(t.uri); say('▶️ Spiller…'); $('reveal').classList.remove('hidden');
-  }catch(e){ say('⚠️ '+e.message); }
+    pending={t}; await playUri(t.uri); pending=null; say('▶️ Spiller…'); $('reveal').classList.remove('hidden');
+  }catch(e){ if(e.nodevice){ $('reveal').classList.remove('hidden'); noDevice(); } else say('⚠️ '+e.message); }
   return true;
 }
 
@@ -10238,6 +10253,8 @@ async function startScan(){
 window.__decode=(d,w,h)=>{const q=jsQR(d,w,h);return q&&q.data};   // for testing
 
 // ---------- knapper ----------
+$('retry').onclick=()=>{location.href='spotify://'; setTimeout(playPending,2500)};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&pending) setTimeout(playPending,1500)});
 $('scan').onclick=()=>{stopScan();startScan()};
 $('reveal').onclick=()=>{ if(!last)return; const [a,t,y]=SONGS[last.nr], f=last.t;
   $('info').innerHTML=`<b>${t}</b><br>${a} (${y})`+(f.name?`<hr><small>Spiller nå: ${f.name} – ${f.artist}<br>${f.album||''} ${f.date||''}</small>`:''); $('info').classList.remove('hidden')};
